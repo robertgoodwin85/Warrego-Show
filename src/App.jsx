@@ -1439,6 +1439,8 @@ function PropertyManager({ user, accounts, setAccounts, onSwitch, onSignOut }) {
   const [openId,setOpenId]=useState(null);
   const [editing,setEditing]=useState(null); // horse form object (with id if editing)
   const [careForm,setCareForm]=useState(null); // {horseId,type,date,nextDue,notes}
+  const [bulkCare,setBulkCare]=useState(null); // {type,horseIds,date,nextDue,notes} — one visit, many horses
+  const [dueView,setDueView]=useState("job"); // job | date
   const [confirm,setConfirm]=useState(null);
   const [toast,setToast]=useState(null);
   const [[invFrom,invTo],setInvRange]=useState(()=>monthBounds(0));
@@ -1511,6 +1513,27 @@ function PropertyManager({ user, accounts, setAccounts, onSwitch, onSignOut }) {
     catch(err){ console.error(err); showToast(syncFailMessage("Record removed",err),"error"); }
   }});
   const openCareForm=(horseId,type="farrier")=>setCareForm({horseId,type,date:today,nextDue:careTypeOf(type).days?addDays(today,careTypeOf(type).days):"",notes:""});
+  const openBulk=(type="farrier",horseIds=[])=>setBulkCare({type,horseIds,date:today,nextDue:careTypeOf(type).days?addDays(today,careTypeOf(type).days):"",notes:""});
+  const saveBulk=async()=>{
+    const f=bulkCare;
+    if(!f.date){showToast("Please pick the date it was done.","error");return;}
+    if(!f.horseIds.length){showToast("Tick at least one horse.","error");return;}
+    const recs=f.horseIds.map(horseId=>({id:genId(),horseId,type:f.type,date:f.date,nextDue:f.nextDue,notes:f.notes}));
+    setCare(cs=>[...cs,...recs]); setBulkCare(null);
+    let failed=0, lastErr=null;
+    for(const c of recs){ try { await pdb.insertCare(c); } catch(err){ console.error(err); failed++; lastErr=err; } }
+    if(failed) showToast(syncFailMessage(`${failed} of ${recs.length} records saved`,lastErr),"error");
+    else showToast(`${careTypeOf(f.type).label} recorded for ${recs.length} horse${recs.length===1?"":"s"}.`);
+  };
+  // Calendar weeks run Monday–Sunday.
+  const sunThisWeek=addDays(today,(7-new Date(dUTC(today)).getUTCDay())%7);
+  const weekBucket=(due)=>{
+    if(due<today) return {key:"0",label:"Overdue",color:"#f87171"};
+    if(due<=sunThisWeek) return {key:"1",label:`This week (to ${fmtDate(sunThisWeek).replace(/ \d{4}$/,"")})`,color:"#eab308"};
+    const k=Math.floor((daysBetween(sunThisWeek,due)-1)/7); // 0 = next week
+    const mon=addDays(sunThisWeek,1+7*k);
+    return {key:`2-${String(k).padStart(3,"0")}`,label:k===0?"Next week":`Week of ${fmtDate(mon).replace(/ \d{4}$/,"")}`,color:k===0?"#9aab8a":"#8a9b7e"};
+  };
 
   // ── Access (organiser logins) ──
   const orgAccounts=accounts.filter(a=>a.role==="organiser");
@@ -1640,6 +1663,47 @@ function PropertyManager({ user, accounts, setAccounts, onSwitch, onSignOut }) {
           </div>
         )}
 
+        {/* ── BULK CARE FORM (one visit, many horses) ── */}
+        {bulkCare&&(
+          <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.7)",zIndex:9000,overflowY:"auto",padding:"20px 12px"}}>
+            <div style={{maxWidth:520,margin:"0 auto",background:"#0f2240",border:"1px solid rgba(212,175,55,0.3)",borderRadius:12,padding:"20px 16px"}}>
+              <h3 style={{color:"#d4af37",marginTop:0}}>Record a visit</h3>
+              <div style={{display:"flex",flexWrap:"wrap",gap:6,marginBottom:12}}>
+                {CARE_TYPES.map(t=><button key={t.key} style={chip(bulkCare.type===t.key)} onClick={()=>setBulkCare({...bulkCare,type:t.key,nextDue:t.days?addDays(bulkCare.date||today,t.days):""})}>{t.icon} {t.label}</button>)}
+              </div>
+              <div style={grid2}>
+                <Field label="Date done"><input style={inp} type="date" value={bulkCare.date} onChange={e=>{const d=e.target.value;const t=careTypeOf(bulkCare.type);setBulkCare({...bulkCare,date:d,nextDue:t.days&&d?addDays(d,t.days):bulkCare.nextDue});}}/></Field>
+                <Field label="Next due (optional)"><input style={inp} type="date" value={bulkCare.nextDue} onChange={e=>setBulkCare({...bulkCare,nextDue:e.target.value})}/></Field>
+              </div>
+              <div style={{marginTop:12}}><Field label="Notes (applies to all)"><input style={inp} value={bulkCare.notes} onChange={e=>setBulkCare({...bulkCare,notes:e.target.value})}/></Field></div>
+              <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",margin:"16px 0 6px"}}>
+                <span style={{fontSize:11,color:"#8a9b7e",textTransform:"uppercase",letterSpacing:"0.08em"}}>Horses ({bulkCare.horseIds.length} ticked)</span>
+                <span style={{display:"flex",gap:10}}>
+                  <button onClick={()=>setBulkCare({...bulkCare,horseIds:horses.filter(isHere).map(h=>h.id)})} style={{background:"transparent",border:"none",color:"#d4af37",fontFamily:"Georgia,serif",fontSize:12,cursor:"pointer",textDecoration:"underline"}}>All</button>
+                  <button onClick={()=>setBulkCare({...bulkCare,horseIds:[]})} style={{background:"transparent",border:"none",color:"#8a9b7e",fontFamily:"Georgia,serif",fontSize:12,cursor:"pointer",textDecoration:"underline"}}>None</button>
+                </span>
+              </div>
+              <div style={{maxHeight:300,overflowY:"auto",border:"1px solid rgba(212,175,55,0.15)",borderRadius:8}}>
+                {horses.filter(isHere).map(h=>{
+                  const on=bulkCare.horseIds.includes(h.id);
+                  const last=latestCare(h.id)[bulkCare.type];
+                  return (
+                    <label key={h.id} style={{display:"flex",alignItems:"center",gap:10,padding:"9px 12px",borderBottom:"1px solid rgba(255,255,255,0.05)",cursor:"pointer",background:on?"rgba(212,175,55,0.07)":"transparent"}}>
+                      <input type="checkbox" checked={on} onChange={()=>setBulkCare({...bulkCare,horseIds:on?bulkCare.horseIds.filter(x=>x!==h.id):[...bulkCare.horseIds,h.id]})} style={{width:18,height:18,accentColor:"#d4af37"}}/>
+                      <span style={{flex:1,color:"#e8d5a3",fontSize:14}}>{h.name}{h.location&&<span style={{color:"#8a9b7e",fontSize:12}}> · {h.location}</span>}</span>
+                      <span style={{fontSize:11,color:"#8a9b7e"}}>{last?`last ${fmtDate(last.date).replace(/ \d{4}$/,"")}`:"no record"}</span>
+                    </label>
+                  );
+                })}
+              </div>
+              <div style={{display:"flex",gap:10,marginTop:16}}>
+                <Btn onClick={saveBulk}>Save for {bulkCare.horseIds.length} horse{bulkCare.horseIds.length===1?"":"s"}</Btn>
+                <Btn variant="ghost" onClick={()=>setBulkCare(null)}>Cancel</Btn>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* ── CARE FORM ── */}
         {careForm&&(
           <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.7)",zIndex:9000,overflowY:"auto",padding:"20px 12px"}}>
@@ -1755,10 +1819,63 @@ function PropertyManager({ user, accounts, setAccounts, onSwitch, onSignOut }) {
 
         {/* ── DUE TAB ── */}
         {!loading&&!loadErr&&tab==="due"&&(
-          <Card>
-            <h3 style={{color:"#d4af37",fontSize:15,marginTop:0}}>Care coming up</h3>
-            <p style={{color:"#8a9b7e",fontSize:12,marginTop:-4}}>Based on the "next due" date of the latest record for each horse. Horses that have left aren't shown.</p>
-            {dueItems.length===0&&<p style={{color:"#8a9b7e",fontSize:14}}>Nothing scheduled. When you record farrier, worming etc. with a next-due date, it'll show up here.</p>}
+          <div>
+            <div style={{display:"flex",gap:8,flexWrap:"wrap",alignItems:"center",marginBottom:14}}>
+              <Btn onClick={()=>openBulk("farrier",[])}>+ Record a visit</Btn>
+              <button style={chip(dueView==="job")} onClick={()=>setDueView("job")}>By job</button>
+              <button style={chip(dueView==="date")} onClick={()=>setDueView("date")}>By date</button>
+            </div>
+            {dueView==="job"&&(
+              <div>
+                <p style={{color:"#8a9b7e",fontSize:12,marginTop:0}}>Horses grouped by job and week (Mon–Sun), so you can book the farrier for everyone due at once. Horses that have left aren't shown.</p>
+                {CARE_TYPES.map(ct=>{
+                  const items=dueItems.filter(d=>d.c.type===ct.key);
+                  const noRecord=ct.days?horses.filter(h=>isHere(h)&&!latestCare(h.id)[ct.key]):[];
+                  if(!items.length&&!noRecord.length) return null;
+                  const buckets={};
+                  items.forEach(d=>{const b=weekBucket(d.c.nextDue);(buckets[b.key]=buckets[b.key]||{...b,items:[]}).items.push(d);});
+                  const keys=Object.keys(buckets).sort();
+                  const soon=items.filter(d=>d.c.nextDue<=sunThisWeek).length;
+                  return (
+                    <Card key={ct.key} style={{marginBottom:12}}>
+                      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,marginBottom:4}}>
+                        <h3 style={{color:"#d4af37",fontSize:16,margin:0}}>{ct.icon} {ct.label}</h3>
+                        {soon>0&&<Pill color="#eab308">{soon} due by Sunday</Pill>}
+                      </div>
+                      {keys.map(k=>{
+                        const b=buckets[k];
+                        return (
+                          <div key={k} style={{marginTop:12}}>
+                            <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,marginBottom:4,flexWrap:"wrap"}}>
+                              <span style={{fontSize:12,color:b.color,textTransform:"uppercase",letterSpacing:"0.06em"}}>{b.label} · {b.items.length} horse{b.items.length===1?"":"s"}</span>
+                              <Btn size="sm" variant="ghost" onClick={()=>openBulk(ct.key,b.items.map(d=>d.horse.id))}>✓ Record all {b.items.length}</Btn>
+                            </div>
+                            {b.items.map(({horse,c,diff})=>(
+                              <div key={c.id} style={{display:"flex",alignItems:"center",gap:8,padding:"7px 0",borderBottom:"1px solid rgba(255,255,255,0.05)",flexWrap:"wrap"}}>
+                                <span style={{flex:"1 1 140px"}}><b style={{color:"#e8d5a3"}}>{horse.name}</b>{horse.location&&<span style={{color:"#8a9b7e",fontSize:12}}> · {horse.location}</span>}</span>
+                                <span style={{fontSize:12,color:"#8a9b7e"}}>{fmtDate(c.nextDue).replace(/ \d{4}$/,"")}</span>
+                                {dueBadge(diff)}
+                              </div>
+                            ))}
+                          </div>
+                        );
+                      })}
+                      {noRecord.length>0&&(
+                        <div style={{marginTop:12,fontSize:12,color:"#8a9b7e"}}>
+                          No {ct.label.toLowerCase()} record yet: {noRecord.map(h=>h.name).join(", ")}{" "}
+                          <button onClick={()=>openBulk(ct.key,noRecord.map(h=>h.id))} style={{background:"transparent",border:"none",color:"#d4af37",fontFamily:"Georgia,serif",fontSize:12,cursor:"pointer",textDecoration:"underline",padding:0}}>Record now</button>
+                        </div>
+                      )}
+                    </Card>
+                  );
+                })}
+                {!dueItems.length&&!horses.some(isHere)&&<p style={{color:"#8a9b7e",fontSize:14}}>Add some horses first.</p>}
+              </div>
+            )}
+            {dueView==="date"&&(
+              <Card>
+                <p style={{color:"#8a9b7e",fontSize:12,marginTop:0}}>Based on the "next due" date of the latest record for each horse. Horses that have left aren't shown.</p>
+{dueItems.length===0&&<p style={{color:"#8a9b7e",fontSize:14}}>Nothing scheduled. When you record farrier, worming etc. with a next-due date, it'll show up here.</p>}
             {[["Overdue",d=>d.diff<0],["This week",d=>d.diff>=0&&d.diff<=7],["Next 30 days",d=>d.diff>7&&d.diff<=30],["Later",d=>d.diff>30]].map(([title,fn])=>{
               const items=dueItems.filter(fn); if(!items.length) return null;
               return (
@@ -1775,7 +1892,9 @@ function PropertyManager({ user, accounts, setAccounts, onSwitch, onSignOut }) {
                 </div>
               );
             })}
-          </Card>
+              </Card>
+            )}
+          </div>
         )}
 
         {/* ── INVOICES TAB ── */}
