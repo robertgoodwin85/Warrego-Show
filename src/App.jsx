@@ -1076,7 +1076,7 @@ function PaymentScreen({ user, entries, campingBookings=[], isPaid=false, onComp
 }
 
 // ── LOGIN / REGISTER ──────────────────────────────────────────────────────────
-function LoginScreen({ accounts, onLogin, onRegister }) {
+function LoginScreen({ accounts, onLogin, onRegister, bookingMode=false }) {
   const [mode,setMode]=useState("login");
   const [u,setU]=useState(""); const [p,setP]=useState(""); const [p2,setP2]=useState("");
   const [fullName,setFullName]=useState(""); const [phone,setPhone]=useState("");
@@ -1107,7 +1107,8 @@ function LoginScreen({ accounts, onLogin, onRegister }) {
     <div style={{minHeight:"100vh",display:"flex",alignItems:"center",justifyContent:"center",background:BG,fontFamily:"Georgia,serif",padding:16}}>
       <InstallBanner/>
       <div style={{width:"100%",maxWidth:420}}>
-        <Logo subtitle="October Show"/>
+        <Logo subtitle={bookingMode?"Agistment & Training Booking":"October Show"}/>
+        {bookingMode&&<p style={{textAlign:"center",color:"#c9b88a",fontSize:14,lineHeight:1.6,margin:"-4px 0 14px"}}>Sign in, or create an account if you're new — then the booking form will open with your details filled in.</p>}
         <Card>
           {mode==="login"?(
             <>
@@ -1381,6 +1382,7 @@ const pdb = {
     arrival_date:nz(h.arrivalDate), departure_date:nz(h.departureDate),
     rate_per_week: h.ratePerWeek===""||h.ratePerWeek==null ? null : Number(h.ratePerWeek),
     paid_up_to:nz(h.paidUpTo), feed_notes:nz(h.feedNotes), notes:nz(h.notes),
+    ...(h.accountId ? { account_id:h.accountId } : {}), // only sent when linked, so older databases keep working
   })}),
   deleteHorse: (id) => sbFetch(`property_horses?id=eq.${id}`, { method:"DELETE", prefer:"return=minimal" }),
   getCare: () => sbFetch("property_care_log?select=*"),
@@ -1394,13 +1396,429 @@ const mapHorse = (r) => ({
   ownerType:r.owner_type||"own", ownerName:r.owner_name||"", ownerPhone:r.owner_phone||"", location:r.location||"",
   arrivalDate:r.arrival_date||"", departureDate:r.departure_date||"",
   ratePerWeek:r.rate_per_week==null?"":String(r.rate_per_week), paidUpTo:r.paid_up_to||"",
-  feedNotes:r.feed_notes||"", notes:r.notes||"",
+  feedNotes:r.feed_notes||"", notes:r.notes||"", accountId:r.account_id||"",
 });
 const mapCare = (r) => ({ id:r.id, horseId:r.horse_id, type:r.type, date:r.date, nextDue:r.next_due||"", notes:r.notes||"" });
 const EMPTY_HORSE = { name:"", breed:"", sex:"", colour:"", dob:"", microchip:"", ownerType:"own", ownerName:"", ownerPhone:"", location:"", arrivalDate:"", departureDate:"", ratePerWeek:"", paidUpTo:"", feedNotes:"", notes:"" };
 
 function Pill({ color, children }) {
   return <span style={{display:"inline-block",padding:"2px 8px",borderRadius:10,fontSize:11,border:`1px solid ${color}55`,background:`${color}1a`,color,whiteSpace:"nowrap"}}>{children}</span>;
+}
+
+// ── AGISTMENT / TRAINING BOOKINGS ─────────────────────────────────────────────
+// Clients fill in the Agistment and Training Agreement online (link: /?book).
+// Bookings land in Horses & Property → Requests; accepting one creates the horse.
+// Table: property_bookings (see supabase/property_bookings.sql).
+const BOOKING_DEPOSIT = 100;
+const AGIST_TYPES = ["Private paddock","Shared paddock","Yard","Stable"];
+const BOOKING_PURPOSES = ["Agistment","Training","Breaking in","Other"];
+const RIDER_CONDITIONS = ["Asthma","Diabetes","Epilepsy / Fits","Fainting / Dizziness","Blackouts","Migraines","Disability","Heart / Blood condition","Allergic Reactions","Pregnancy","Uneven Pupils","Recent Injuries","Medications"];
+const BOOKING_TERMS_VERSION = "2026-12";
+const BUSINESS = "Robert Goodwin t/as Warrego Warmblood Stud ABN 17 232 479 740";
+const BUSINESS_FULL = "Robert James Goodwin t/as Warrego Warmblood Stud ABN 17 232 479 740";
+const BUSINESS_ADDRESS = "65 Unwin Rd, Stanmore QLD 4514";
+const BOOKING_CONSENTS = [
+  "If the horse throws a shoe or should require farrier treatment, the owner agrees that we can call out the farrier at our own discretion and pass on the cost to the owner.",
+  "If the horse should require veterinary attention, the owner agrees that we can call out the vet, at our own discretion and pass on the cost to the owner.",
+  "If our vet advises that the horse should require urgent transportation to a Veterinary hospital, the owner agrees that we can transport the horse to this facility, and pass on the cost to the owner.",
+  "If the horse requires any injection/s, we are authorised to administer injections as the need arises notwithstanding we are not veterinarians.",
+];
+const BOOKING_CONDITIONS = [
+  ["CONDITIONS OF CONTRACT FOR AGISTMENT", null],
+  ["The owner agrees:", [
+    "To pay all agistment/training fees and charges on the day of invoice. For full payment details see Annexure B.",
+    "Any invoice remaining unpaid more than 7 days after the date of invoice will incur a 10% surcharge.",
+    "In the event that agistment/training fees, charges and/or any other fees are unpaid, the owner grants a lien to Warrego Warmblood Stud over the horse so that the horse may not be removed from Warrego Warmblood Stud until all outstanding fees are paid in full.",
+    "In the event that agistment/training fees, charges and/or any other fees remain outstanding for a period of 60 days, the owner hereby irrevocably appoints Warrego Warmblood Stud to be the owner’s attorney to sell the horse at public auction or by public treaty.",
+    "Warrego Warmblood Stud will give 7 days notice to the owner of its intention to sell the horse at public auction or by treaty after 7 days.",
+    "On sale of the horse at public auction or private treaty the proceeds of sale will be applied (after deduction of sales commissions and expenses associated with such sale) firstly against all agistment fees and charges outstanding to the date of the sale and secondly against any other agistment fees and charges outstanding by the owner in relation to any other horse that the owner has on agistment at Warrego Warmblood Stud and thirdly the balance, if any, to be paid to the owner.",
+  ]],
+  ["Legal Liability", `All possible care is taken of horses agisted at Warrego Warmblood Stud. However, agistment is provided at Warrego Warmblood Stud on the understanding that neither the proprietors of Warrego Warmblood Stud nor anyone acting on their behalf accepts liability for any loss, damage, accident, injury or illness to horse, riders, owners, spectators or any other person or property. The agistee agrees to indemnify and keep indemnified and to hold harmless ${BUSINESS_FULL} and their servants and agents and each of them from and against all actions, costs, claims, charges, expenses and damages whatsoever which may be brought or made or claimed against them or any of them arising out of or in relation to the use of the property known as Warrego Warmblood Stud situated at ${BUSINESS_ADDRESS} for the period of agistment. Warrego Warmblood Stud’s assumption of Risk and Indemnity Agreement must also be signed prior to taking part in any activity at Warrego Warmblood Stud (see Annexure A). Please note that all items of tack and other belongings left at Warrego Warmblood Stud are done so at the owner’s own risk and Warrego Warmblood Stud shall not be liable for the loss of any items.`],
+  ["Insurance", `Agistees are advised to obtain personal public liability insurance (frequently part of standard household contents insurance). If this is done they should present a certificate of insurance from their insurance company to ${BUSINESS_FULL} as interested parties. Agistees are advised to obtain a personal accident cover to cover them for injuries incurred whilst riding. Warrego Warmblood Stud does not provide insurance cover for agistees and other users of the facilities unless by prior arrangement. If agistees regard the property they have at Warrego Warmblood Stud, including their horses to be valuable, the property must be insured.`],
+  ["Safety", "Every effort must be made to avoid situations which have the potential to create accidents. Agistees are required to report any safety issues to the proprietors in writing immediately."],
+  ["All Agistees and Riders must:", [
+    "Wear EA approved horse riding helmets whenever mounted and correct footwear;",
+    "Only one horse may be ridden/led at a time;",
+    "Ride the horse in a safe and controlled manner;",
+    "Dogs are to be kept under control at all times;",
+    "Smoking is prohibited within any building and discouraged throughout the property;",
+    "Horses must not be ridden in/around the buildings;",
+    "When saddling or grooming horses, the area must be cleaned when vacated;",
+    "Read and follow all signs on the property and follow all Warrego Warmblood Stud instructions;",
+    "Hereby agree to give their consent to being evacuated and to the provision of first aid and medical treatment if injured or becoming ill;",
+    "Agree to pay for any such evacuation or provision of first aid or medical treatment;",
+    "Disclose any pre-existing medical or other condition that may affect or risk other persons or themselves.",
+  ]],
+  ["Damage to horse or by horse", "The Owner is responsible for any damage caused by the horse whilst on agistment at Warrego Warmblood Stud and accepts all the risks of injury to the horse. It is recommended that the horse be insured with a reputable insurance company against injury to or loss of the horse or damage done by the horse to property including other animals."],
+  ["Dispute Resolution", "It is in everyone’s interest, particularly that of the horse, to resolve all issues amicably. The owner and Warrego Warmblood Stud agree to negotiate, in good faith, any issue arising out of this contract."],
+  ["Termination", "This contract will terminate at the end of the agreed period or by either party giving the other party 2 days notice in writing of termination. If notice of termination is given by either party, the owner agrees to make arrangements for the transportation of the horse at the owner’s expense. If the owner does not make arrangements for the transportation of the horse within 2 days, Warrego Warmblood Stud may make arrangements for the transportation of the horse and any cost incurred will be an additional charge under this contract and recoverable under this contract."],
+  ["Disclaimer", "Please note that while every reasonable attempt will be made to ensure the horse’s wellbeing, the owner leaves their horse and their tack and belongings here at their own risk. All agistees must sign an Acknowledgement of Risk and Indemnity Agreement as contained in Annexure A annually."],
+];
+const annexureA = (name) => [
+  ["Annexure A — ASSUMPTION OF RISK AND INDEMNITY AGREEMENT", `I, ${name||"[your name]"}, hereby expressly acknowledge that as a precondition to my agisting at Warrego Warmblood Stud that I do so at my own risk and that I am aware that activities involving horses can be hazardous. I understand and acknowledge that horse sports are a dangerous activity and that horses can act in a sudden and unpredictable (changeable) way, especially if frightened or hurt. I understand and acknowledge that serious INJURY or DEATH may result from horse sport activities.`],
+  ["I agree AND undertake that:", [
+    "I PARTICIPATE at my OWN RISK;",
+    "I will not ride or participate if I am under the influence of alcohol and/or drugs nor will I drink alcohol or take drugs prohibited by law immediately before or during this activity;",
+    "I am responsible for checking my equipment, including the saddle;",
+    "I will follow all instructions as given at all times;",
+    "As a condition of riding I must wear an Australian Standard approved helmet and suitable footwear as directed;",
+    "My horse does not have any serious training problems or “anti-social” defects which may disrupt other horses or riders;",
+    "Physically, I am able and reasonably fit, and am well-balanced on a horse at all gaits;",
+    "I understand that due to diseases such as the Hendra virus or equine influenza, the Department of Primary Industries, or any other State or Commonwealth Government Body, may restrict or prevent the movement of horses, vehicles and personnel for a period of time, otherwise known as a “standstill”. I acknowledge that a standstill is a risk and agree to pay any costs or expenses incurred by any person or organisation for and behalf of my horse (s) as a result of the standstill;",
+    "I will be responsible for any injuries to any other agistee’s horse/s, damages to the premises, property owned by others, injuries to any riders or pedestrians, which I may cause by negligent, reckless or irresponsible conduct.",
+  ]],
+  [null, "NOTE: Section 60 of the Competition and Consumer Act 2010 (“the Act”) implies a warranty of due care and skill into contracts for the supply of services to consumers, as defined in the Act. To the extent that the warranty applies to any contract relevant to this Assumption of Risk and Indemnity Agreement, it cannot be excluded. Subject to that warranty, if applicable and IN CONSIDERATION of being permitted to observe, or participate in any way, EACH OF THE UNDERSIGNED, for himself/herself, his/her personal representatives, heirs and next of kin:"],
+  [null, [
+    "HEREBY RELEASES, WAIVES, DISCHARGES AND COVENANTS NOT TO SUE Robert James Goodwin t/as Warrego Warmblood Stud and/or any of their related entities, employee/s, agent/s, and invitee/s, and medical personnel, for the purposes as herein referred to as “Releasees”, FROM ALL LIABILITY, TO THE UNDERSIGNED, his/her personal representatives, assigns, heirs, and next of kin FOR ANY AND ALL LOSS OR DAMAGE, AND ANY CLAIM OR DEMANDS THEREFORE ON ACCOUNT OF INJURY TO THE PERSON OR PROPERTY OR RESULTING IN DEATH OF THE UNDERSIGNED ARISING OUT OR RELATED TO THE AGISTMENT SERVICES PROVIDED, WHETHER CAUSED BY THE NEGLIGENCE OF THE RELEASEES OR OTHERWISE;",
+    "HEREBY AGREES TO INDEMNIFY AND SAVE AND HOLD HARMLESS the Releasees FROM ANY LOSS, LIABILITY, DAMAGE, OR COST they may incur arising out of or related to the AGISTMENT SERVICES, WHETHER CAUSED BY THE NEGLIGENCE OF RELEASEES OR OTHERWISE;",
+    "HEREBY ASSUMES FULL RESPONSIBILITY FOR ANY RISK OF BODILY INJURY, DEATH OR PROPERTY DAMAGE arising out of or related to the AGISTMENT SERVICES, WHETHER CAUSED BY THE NEGLIGENCE OF RELEASEES OR OTHERWISE;",
+    "HEREBY acknowledges that horse activities may be VERY DANGEROUS and involve the risk of serious injury and/or death and/or property damage. Each of the UNDERSIGNED also expressly acknowledges that INJURIES RECEIVED MAY BE COMPOUNDED OR INCREASED BY NEGLIGENT RESCUE/MEDICAL OPERATIONS OR PROCEDURES OF THE RELEASEES;",
+    "HEREBY AGREES that this Release and Waiver of Liability, Assumption of Risk and Indemnity Agreement extends to all acts of negligence by the Releasees, INCLUDING NEGLIGENT RESCUE OPERATIONS and is intended to be as broad and inclusive as is permitted by the laws of Queensland and that if any portion thereof is held invalid, it is agreed that the balance shall, notwithstanding, continue in full legal force and effect.",
+  ]],
+  ["PRIVACY STATEMENT — Privacy Act 1988 (as amended)", "By completing this form you are supplying personal information about yourself. This information is needed to ensure your safety. We collect your Personal Information for the primary purpose of providing services to you as an agistee. We may also use your Personal Information for secondary purposes closely related to the primary purpose such as the promotion of clinics or new services, in circumstances where you would reasonably expect such use or disclosure. You may unsubscribe from our mailing/marketing lists at any time; all you need to do is let us know. We have adopted the Australian Privacy Principles (APPs) contained in the Privacy Act 1988 (Cth) (The Privacy Act) which govern the way in which we collect, use, disclose, store, secure and dispose of your Personal Information. See www.privacy.gov.au for more details."],
+  ["EFFECT OF THIS DOCUMENT", "I UNDERSTAND THAT MY SIGNATURE TO THIS DOCUMENT CONSTITUTES A COMPLETE AND UNCONDITIONAL RELEASE OF ALL LIABILITY OF THE RELEASEES TO THE GREATEST EXTENT ALLOWED BY THE LAW IN THE EVENT OF MYSELF AND / OR THE CHILDREN UNDER MY CARE, SUFFERING INJURY OR DEATH. I HAVE READ THIS PARTICIPATION, ASSUMPTION OR RISK AND INDEMNITY AGREEMENT, FULLY UNDERSTAND ITS TERMS, UNDERSTAND THAT I HAVE GIVEN UP SUBSTANTIAL RIGHTS BY SIGNING IT, AND HAVE SIGNED IT FREELY AND VOLUNTARILY WITHOUT ANY INDUCEMENT, ASSURANCE OR GUARANTEE BEING MADE TO ME AND INTEND MY SIGNATURE TO BE A COMPLETE AND UNCONDITIONAL RELEASE OF ALL LIABILITY TO THE GREATEST EXTENT ALLOWED BY LAW. BY SIGNING HEREUNDER I CONFIRM HAVING READ AND UNDERSTOOD THE CONTENTS OF THIS DISCLAIMER."],
+];
+const GUARDIAN_TEXT = (guardian, child) => `I, ${guardian||"[parent/guardian]"}, being the parent/guardian of the abovenamed ${child||"[participant]"}, confirm that I have read the whole of this document and have taken all necessary actions to ensure I am aware of the activity which the abovenamed, will be asked to participate in and consent to him/her participating. In doing so, I acknowledge that equestrian activities are dangerous and that accidents causing death, bodily injury, disability, property damage can and do happen. I agree that neither, Robert James Goodwin t/as Warrego Warmblood Stud and/or any of their related entities, employee/s, agent/s, invitee/s and other agistee/s, and medical personnel shall be under any liability whatsoever for the death or any bodily injury, loss or damage which may be suffered or incurred by the abovenamed or by me in or being present at any activity except for any rights the abovenamed or I may have arising under the Competition and Consumer Act 2010 (Cth) (or similar legislation). By signing hereunder I confirm having read and understood the contents of this disclaimer.`;
+const ANNEXURE_B = [
+  ["Annexure B — Payment Terms", "These terms have been designed to make it as easy and convenient as possible. The less time we have to spend on administration, the more time we can spend looking after your horse!"],
+  [null, [
+    "Preferred payment method is by internet transfer into our bank account. This can be set up as a direct debit — just ask us.",
+    "Terms are same day as invoice. We are a small business and can’t afford to hold accounts. Your prompt payments are very much appreciated.",
+    "A 10% surcharge late fee will be added to all accounts more than 7 days outside of our trading terms.",
+  ]],
+  ["Accounts may be paid as follows:", [
+    "Direct Deposit — Account Name: Robert Goodwin, BSB: 734-226, Account Number: 546578",
+    "Cash — on the day of invoice.",
+    "Please use the horse owner or agent’s name and invoice number to identify the transfer.",
+  ]],
+  [null, "We thank you for choosing to send your horse to us!"],
+];
+
+function LegalText({ sections }) {
+  return (
+    <div style={{maxHeight:320,overflowY:"auto",padding:"12px 14px",background:"rgba(0,0,0,0.25)",border:"1px solid rgba(212,175,55,0.15)",borderRadius:8,fontSize:12.5,lineHeight:1.6,color:"#c9b88a"}}>
+      {sections.map(([title,body],i)=>(
+        <div key={i} style={{marginBottom:10}}>
+          {title&&<p style={{color:"#d4af37",fontWeight:"bold",margin:"0 0 4px"}}>{title}</p>}
+          {Array.isArray(body)
+            ? <ol style={{margin:0,paddingLeft:20}}>{body.map((b,j)=><li key={j} style={{marginBottom:4}}>{b}</li>)}</ol>
+            : body&&<p style={{margin:0}}>{body}</p>}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+const bdb = {
+  mine: (accountId) => sbFetch(`property_bookings?account_id=eq.${accountId}&select=id,status,created_at,horse_name,deposit_paid&order=created_at.desc`),
+  all: () => sbFetch("property_bookings?select=*&order=created_at.desc"),
+  insert: (b) => sbFetch("property_bookings", { method:"POST", body: JSON.stringify(b) }),
+  update: (id, patch) => sbFetch(`property_bookings?id=eq.${id}`, { method:"PATCH", body: JSON.stringify(patch) }),
+  getOpenTypes: async () => {
+    const rows = await sbFetch("show_settings?key=eq.agist_types_open&select=*");
+    const v = rows?.[0]?.value;
+    return Array.isArray(v) ? v : AGIST_TYPES;
+  },
+  setOpenTypes: (types) => db.upsertSetting("agist_types_open", types),
+};
+const isPreviewSite = () => /deploy-preview|localhost|^file:/.test(window.location.href);
+
+async function startDepositCheckout(booking, setErr, setBusy) {
+  if (isPreviewSite()) { setErr("Card payments are turned off on the test copy so no real money is taken. Try it on the live app."); return; }
+  setErr(""); setBusy(true);
+  try {
+    const res = await fetch("/.netlify/functions/create-checkout", { method:"POST", headers:{ "Content-Type":"application/json" }, body: JSON.stringify({
+      kind:"agistment_deposit", bookingId: booking.id, userId: booking.account_id, horseName: booking.horse_name, origin: window.location.origin,
+    })});
+    const data = await res.json();
+    if (!res.ok || !data.url) throw new Error(data.error || "Couldn't start checkout.");
+    window.location.href = data.url;
+  } catch (err) {
+    console.error(err);
+    setErr("Card payment isn't available right now — you can pay the deposit by direct deposit instead (details in Annexure B).");
+    setBusy(false);
+  }
+}
+
+function MyBookingsCard({ user, onNew }) {
+  const [rows,setRows]=useState(null);
+  const [payErr,setPayErr]=useState(""); const [busy,setBusy]=useState(false);
+  useEffect(()=>{ bdb.mine(user.id).then(setRows).catch(err=>{console.error(err);setRows([]);}); },[user.id]);
+  const label={pending:["Waiting for Warrego to confirm","#eab308"],accepted:["Accepted","#4ade80"],declined:["Not accepted","#f87171"]};
+  if(!rows||rows.length===0) return null; // only shown to owners who've booked — new owners come in via the booking link
+  return (
+    <Card style={{marginBottom:16}}>
+      <h3 style={{color:"#d4af37",fontSize:14,margin:"0 0 6px",letterSpacing:"0.06em"}}>🐴 Agistment & Training</h3>
+      <Btn size="sm" variant="ghost" onClick={onNew}>+ Book another horse in</Btn>
+      {rows&&rows.length>0&&(
+        <div style={{marginTop:14}}>
+          {rows.map(b=>{const [l,c]=label[b.status]||label.pending; return (
+            <div key={b.id} style={{display:"flex",alignItems:"center",gap:8,padding:"8px 0",borderTop:"1px solid rgba(255,255,255,0.05)",flexWrap:"wrap"}}>
+              <span style={{flex:"1 1 120px",color:"#e8d5a3",fontSize:14}}>{b.horse_name}</span>
+              <Pill color={c}>{l}</Pill>
+              {b.deposit_paid?<Pill color="#4ade80">Deposit paid</Pill>:b.status!=="declined"&&<Btn size="sm" variant="blue" disabled={busy} onClick={()=>startDepositCheckout({...b,account_id:user.id},setPayErr,setBusy)}>Pay ${BOOKING_DEPOSIT} deposit</Btn>}
+            </div>
+          );})}
+          {payErr&&<p style={{color:"#f87171",fontSize:12,margin:"6px 0 0"}}>{payErr}</p>}
+        </div>
+      )}
+    </Card>
+  );
+}
+
+const yn = (v) => v===true?"Yes":v===false?"No":"—";
+function YesNo({ value, onChange }) {
+  const b=(on)=>({padding:"6px 16px",borderRadius:6,border:"1px solid",fontFamily:"Georgia,serif",fontSize:13,cursor:"pointer",borderColor:on?"#d4af37":"rgba(212,175,55,0.25)",background:on?"rgba(212,175,55,0.15)":"transparent",color:on?"#d4af37":"#9aab8a"});
+  return <div style={{display:"flex",gap:8}}><button type="button" style={b(value===true)} onClick={()=>onChange(true)}>Yes</button><button type="button" style={b(value===false)} onClick={()=>onChange(false)}>No</button></div>;
+}
+function Tick({ checked, onChange, children }) {
+  return (
+    <label style={{display:"flex",gap:10,alignItems:"flex-start",padding:"8px 0",cursor:"pointer",fontSize:13,color:"#c9b88a",lineHeight:1.5}}>
+      <input type="checkbox" checked={!!checked} onChange={e=>onChange(e.target.checked)} style={{width:18,height:18,marginTop:2,flexShrink:0,accentColor:"#d4af37"}}/>
+      <span>{children}</span>
+    </label>
+  );
+}
+
+function BookingForm({ user, savedHorses, onDone, onCancel, onAccountPatch }) {
+  const [openTypes,setOpenTypes]=useState(null);
+  useEffect(()=>{ bdb.getOpenTypes().then(setOpenTypes).catch(()=>setOpenTypes(AGIST_TYPES)); },[]);
+  const [f,setF]=useState({
+    clientName:user.name||"", address:user.address||"", suburb:user.suburb||"", state:user.state||"", postcode:user.postcode||"",
+    mobile:user.phone||"", email:user.email||"", altName:user.emergency||"", altMobile:user.emergencyPhone||"",
+    horseName:"", breed:"", rego:"", colour:"", brandNear:"", brandOff:"", microchip:"",
+    vetName:"", vetAddress:"", vetState:"", vetPostcode:"", vetPhone:"", conditions:"",
+    arrival:"", departure:"", purposes:[], purposeOther:"", agistType:"",
+    tetanus:null, hendra:null, wormed:null, shoeing:null, insured:null, insurer:"", insurerPhone:"", policyHolder:"", policyHorse:"", insuranceType:"",
+    consents:[false,false,false,false], instructions:"", other:"", items:"",
+    riding:null, riderConditions:[], riderOther:"",
+    agreeConditions:false, agreeAnnexA:false, agreeAnnexB:false, isMinor:false, guardianName:"",
+  });
+  const set=(k)=>(e)=>setF(s=>({...s,[k]:e&&e.target?e.target.value:e}));
+  const [sig,setSig]=useState(null), [sigA,setSigA]=useState(null), [sigG,setSigG]=useState(null);
+  const sigRef=useRef(null), sigARef=useRef(null), sigGRef=useRef(null);
+  const [err,setErr]=useState(""); const [saving,setSaving]=useState(false);
+  const [done,setDone]=useState(null); const [payErr,setPayErr]=useState(""); const [paying,setPaying]=useState(false);
+  const myHorses=savedHorses.filter(h=>h.ownerId===user.id);
+  const sh=(t)=><h3 style={{color:"#d4af37",fontSize:13,margin:"22px 0 10px",letterSpacing:"0.08em",textTransform:"uppercase",borderBottom:"1px solid rgba(212,175,55,0.15)",paddingBottom:6}}>{t}</h3>;
+  const g2={display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(180px,1fr))",gap:12};
+  const q=(label,key,note)=>(
+    <div style={{padding:"10px 0",borderBottom:"1px solid rgba(255,255,255,0.05)"}}>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap"}}><span style={{fontSize:14,color:"#e8d5a3",flex:"1 1 200px"}}>{label}</span><YesNo value={f[key]} onChange={set(key)}/></div>
+      {note&&<p style={{fontSize:11.5,color:"#8a9b7e",margin:"6px 0 0"}}>{note}</p>}
+    </div>
+  );
+
+  const submit=async()=>{
+    const miss=[];
+    if(!f.clientName.trim()) miss.push("your name");
+    if(!f.mobile.trim()) miss.push("mobile");
+    if(!f.email.trim()) miss.push("email");
+    if(!f.horseName.trim()) miss.push("horse's name");
+    if(!f.arrival) miss.push("arrival date");
+    if(!f.purposes.length) miss.push("purpose of stay");
+    if([f.tetanus,f.hendra,f.wormed,f.shoeing,f.insured].some(v=>v===null)) miss.push("the Yes/No health questions");
+    if(f.riding===null) miss.push("whether you'll be riding here");
+    if(f.consents.some(c=>!c)) miss.push("all four consents");
+    if(!f.agreeConditions||!f.agreeAnnexA||!f.agreeAnnexB) miss.push("the agreement tick boxes");
+    if(!sig) miss.push("your signature on the agreement");
+    if(!sigA) miss.push("your signature on Annexure A");
+    if(f.isMinor&&(!f.guardianName.trim()||!sigG)) miss.push("parent/guardian name and signature");
+    if(miss.length){ setErr(`Please complete: ${miss.join(", ")}.`); return; }
+    setErr(""); setSaving(true);
+    const data={...f, sig, sigA, sigG:f.isMinor?sigG:null, termsVersion:BOOKING_TERMS_VERSION, deposit:BOOKING_DEPOSIT};
+    if(!f.riding){ data.riderConditions=[]; data.riderOther=""; }
+    const row={ id:genId(), account_id:user.id, account_name:f.clientName.trim(), horse_name:f.horseName.trim(), status:"pending", data, signed_at:new Date().toISOString() };
+    try {
+      await bdb.insert(row);
+      if(f.email.trim()&&f.email.trim()!==user.email) onAccountPatch({email:f.email.trim()});
+      setDone(row);
+    } catch(err) {
+      console.error(err);
+      setErr(err.httpStatus?`Sorry, that didn't save: ${err.message}`:"Couldn't reach the server — check your connection and tap Submit again.");
+    }
+    setSaving(false);
+  };
+
+  const wrap=(children)=>(
+    <div style={{minHeight:"100vh",background:BG,fontFamily:"Georgia,serif",color:"#e8d5a3"}}>
+      <div style={{maxWidth:640,margin:"0 auto",padding:"22px 16px 64px"}}>
+        <Logo subtitle="Agistment and Training Agreement"/>
+        {children}
+      </div>
+    </div>
+  );
+
+  if(done) return wrap(
+    <Card>
+      <h2 style={{color:"#4ade80",fontSize:18,marginTop:0}}>✅ Booking sent</h2>
+      <p style={{color:"#c9b88a",fontSize:14,lineHeight:1.6}}>Thanks {f.clientName.split(" ")[0]} — we've got your agreement for <b>{done.horse_name}</b>. Robert will confirm your booking and fees with you.</p>
+      <p style={{color:"#c9b88a",fontSize:14,lineHeight:1.6}}>A <b>${BOOKING_DEPOSIT}</b> security deposit is payable. You can pay it now by card, or later by direct deposit (BSB 734-226, Acc 546578, ref: your name).</p>
+      <div style={{display:"flex",gap:10,flexWrap:"wrap",marginTop:8}}>
+        <Btn variant="blue" disabled={paying} onClick={()=>startDepositCheckout(done,setPayErr,setPaying)}>{paying?"Opening…":`💳 Pay $${BOOKING_DEPOSIT} deposit now`}</Btn>
+        <Btn variant="ghost" onClick={onDone}>Pay later</Btn>
+      </div>
+      {payErr&&<p style={{color:"#f87171",fontSize:13}}>{payErr}</p>}
+    </Card>
+  );
+
+  return wrap(<>
+    <Card>
+      <p style={{fontSize:13,color:"#9aab8a",margin:0,lineHeight:1.6}}>Between: <b style={{color:"#e8d5a3"}}>{BUSINESS}</b><br/>{BUSINESS_ADDRESS} · Robert Goodwin 0404 545 082 · robertgoodwin85@gmail.com</p>
+
+      {sh("Your details")}
+      <div style={g2}>
+        <Field label="Name *"><input style={inp} value={f.clientName} onChange={set("clientName")}/></Field>
+        <Field label="Mobile *"><input style={inp} type="tel" value={f.mobile} onChange={set("mobile")}/></Field>
+        <Field label="Email *"><input style={inp} type="email" value={f.email} onChange={set("email")}/></Field>
+        <Field label="Home address"><input style={inp} value={f.address} onChange={set("address")}/></Field>
+        <Field label="Suburb"><input style={inp} value={f.suburb} onChange={set("suburb")}/></Field>
+        <Field label="State / Postcode"><div style={{display:"flex",gap:8}}><input style={inp} value={f.state} onChange={set("state")} placeholder="QLD"/><input style={inp} value={f.postcode} onChange={set("postcode")} inputMode="numeric"/></div></Field>
+      </div>
+      <p style={{fontSize:11,color:"#8a9b7e",margin:"14px 0 6px",textTransform:"uppercase",letterSpacing:"0.08em"}}>Alternative contact</p>
+      <div style={g2}>
+        <Field label="Name"><input style={inp} value={f.altName} onChange={set("altName")}/></Field>
+        <Field label="Mobile"><input style={inp} type="tel" value={f.altMobile} onChange={set("altMobile")}/></Field>
+      </div>
+
+      {sh("Horse")}
+      {myHorses.length>0&&(
+        <div style={{display:"flex",flexWrap:"wrap",gap:6,marginBottom:12}}>
+          <span style={{fontSize:12,color:"#8a9b7e",alignSelf:"center"}}>Your horses:</span>
+          {myHorses.map(h=><button key={h.id} type="button" onClick={()=>setF(s=>({...s,horseName:h.name,breed:h.breed||s.breed,colour:h.colour||s.colour}))} style={{padding:"5px 11px",borderRadius:6,border:"1px solid rgba(212,175,55,0.3)",background:f.horseName===h.name?"rgba(212,175,55,0.15)":"transparent",color:"#d4af37",fontFamily:"Georgia,serif",fontSize:12,cursor:"pointer"}}>{h.name}</button>)}
+        </div>
+      )}
+      <div style={g2}>
+        <Field label="Name of horse *"><input style={inp} value={f.horseName} onChange={set("horseName")}/></Field>
+        <Field label="Breed"><input style={inp} value={f.breed} onChange={set("breed")}/></Field>
+        <Field label="Registration number"><input style={inp} value={f.rego} onChange={set("rego")}/></Field>
+        <Field label="Colour / markings"><input style={inp} value={f.colour} onChange={set("colour")}/></Field>
+        <Field label="Near side brand"><input style={inp} value={f.brandNear} onChange={set("brandNear")}/></Field>
+        <Field label="Off side brand"><input style={inp} value={f.brandOff} onChange={set("brandOff")}/></Field>
+        <Field label="Microchip #"><input style={inp} value={f.microchip} onChange={set("microchip")}/></Field>
+      </div>
+
+      {sh("Regular vet")}
+      <div style={g2}>
+        <Field label="Vet name"><input style={inp} value={f.vetName} onChange={set("vetName")}/></Field>
+        <Field label="Telephone"><input style={inp} type="tel" value={f.vetPhone} onChange={set("vetPhone")}/></Field>
+        <Field label="Address"><input style={inp} value={f.vetAddress} onChange={set("vetAddress")}/></Field>
+        <Field label="State / Postcode"><div style={{display:"flex",gap:8}}><input style={inp} value={f.vetState} onChange={set("vetState")}/><input style={inp} value={f.vetPostcode} onChange={set("vetPostcode")} inputMode="numeric"/></div></Field>
+      </div>
+      <div style={{marginTop:12}}><Field label="Horse's pre-existing injuries or chronic conditions"><textarea style={{...inp,minHeight:60}} value={f.conditions} onChange={set("conditions")}/></Field></div>
+
+      {sh("The stay")}
+      <div style={g2}>
+        <Field label="Date of horse's arrival *"><input style={inp} type="date" value={f.arrival} onChange={set("arrival")}/></Field>
+        <Field label="Expected date of departure"><input style={inp} type="date" value={f.departure} onChange={set("departure")}/></Field>
+      </div>
+      <p style={{fontSize:11,color:"#8a9b7e",margin:"14px 0 6px",textTransform:"uppercase",letterSpacing:"0.08em"}}>Purpose of horse's stay *</p>
+      <div style={{display:"flex",flexWrap:"wrap",gap:"0 18px"}}>
+        {BOOKING_PURPOSES.map(p=><Tick key={p} checked={f.purposes.includes(p)} onChange={on=>setF(s=>({...s,purposes:on?[...s.purposes,p]:s.purposes.filter(x=>x!==p)}))}>{p}</Tick>)}
+      </div>
+      {f.purposes.includes("Other")&&<input style={inp} placeholder="Please describe" value={f.purposeOther} onChange={set("purposeOther")}/>}
+      <p style={{fontSize:11,color:"#8a9b7e",margin:"14px 0 6px",textTransform:"uppercase",letterSpacing:"0.08em"}}>Agistment type</p>
+      {openTypes===null?<p style={{fontSize:13,color:"#8a9b7e"}}>Checking availability…</p>:(
+        <div style={{display:"flex",flexWrap:"wrap",gap:8}}>
+          {AGIST_TYPES.map(t=>{const avail=openTypes.includes(t);const on=f.agistType===t;return (
+            <button key={t} type="button" disabled={!avail} onClick={()=>setF(s=>({...s,agistType:on?"":t}))} style={{padding:"7px 13px",borderRadius:6,border:"1px solid",fontFamily:"Georgia,serif",fontSize:13,cursor:avail?"pointer":"not-allowed",borderColor:on?"#d4af37":"rgba(212,175,55,0.25)",background:on?"rgba(212,175,55,0.15)":"transparent",color:avail?(on?"#d4af37":"#c9b88a"):"#4a5a44",textDecoration:avail?"none":"line-through"}}>{t}{!avail&&" (full)"}</button>
+          );})}
+        </div>
+      )}
+      <p style={{fontSize:11.5,color:"#8a9b7e",margin:"8px 0 0"}}>Fees will be confirmed by Robert. A ${BOOKING_DEPOSIT}.00 security deposit is payable.</p>
+
+      {sh("Health & insurance")}
+      {q("Has the horse been vaccinated for Tetanus/Strangles?","tetanus","If no, the horse will be vaccinated at an approximate cost of $TBA, which will be passed on to the owner.")}
+      {q("Hendra (not mandatory)","hendra")}
+      {q("Has the horse been wormed in the past 6 weeks?","wormed","If no, the horse will be wormed at an approximate cost of $15.00, which will be passed on to the owner.")}
+      {q("Might the horse require shoeing or trimming?","shoeing","If yes, the horse will be shod/trimmed at an approximate cost of $TBA, which will be passed on to the owner.")}
+      {q("Is the horse insured?","insured")}
+      {f.insured&&(
+        <div style={{...g2,marginTop:12}}>
+          <Field label="Insurer"><input style={inp} value={f.insurer} onChange={set("insurer")}/></Field>
+          <Field label="Insurer contact number"><input style={inp} type="tel" value={f.insurerPhone} onChange={set("insurerPhone")}/></Field>
+          <Field label="Name of policy holder"><input style={inp} value={f.policyHolder} onChange={set("policyHolder")}/></Field>
+          <Field label="Name of horse on policy"><input style={inp} value={f.policyHorse} onChange={set("policyHorse")}/></Field>
+          <Field label="Type of insurance"><input style={inp} value={f.insuranceType} onChange={set("insuranceType")}/></Field>
+        </div>
+      )}
+
+      {sh("Consents")}
+      <p style={{fontSize:12.5,color:"#9aab8a",lineHeight:1.6,margin:"0 0 6px"}}>In the unlikely event that something happens which requires us to take immediate action, we will try to contact you through the details you have provided. However, if we can’t contact you and need to take immediate action we would like your consent in the following circumstances:</p>
+      {BOOKING_CONSENTS.map((c,i)=><Tick key={i} checked={f.consents[i]} onChange={on=>setF(s=>({...s,consents:s.consents.map((x,j)=>j===i?on:x)}))}>{c} *</Tick>)}
+      <p style={{fontSize:11.5,color:"#8a9b7e",lineHeight:1.6}}>N.B. We know that veterinary treatment can be expensive but by the same token, immediate treatment can often be cheaper in the long run. We will always act reasonably and in the best interests of the horse as we see fit in the circumstances and following veterinary advice.</p>
+      <Field label="Any specific concerns or instructions"><textarea style={{...inp,minHeight:60}} value={f.instructions} onChange={set("instructions")}/></Field>
+      <div style={{marginTop:12}}><Field label="Anything else we should know (behaviour, feeding or other habits)"><textarea style={{...inp,minHeight:60}} value={f.other} onChange={set("other")}/></Field></div>
+      <div style={{marginTop:12}}><Field label="Items left with us (rugs, tack, feed…)"><textarea style={{...inp,minHeight:50}} value={f.items} onChange={set("items")}/></Field></div>
+
+      {sh("Riding at Warrego")}
+      {q("Will you (or anyone on your behalf) be riding at Warrego?","riding")}
+      {f.riding&&(
+        <div style={{marginTop:8}}>
+          <p style={{fontSize:12.5,color:"#9aab8a",margin:"0 0 4px"}}>Optional — let us know of any pre-existing medical condition that may affect or risk other persons or yourself:</p>
+          <div style={{display:"flex",flexWrap:"wrap",gap:"0 16px"}}>
+            {RIDER_CONDITIONS.map(c=><Tick key={c} checked={f.riderConditions.includes(c)} onChange={on=>setF(s=>({...s,riderConditions:on?[...s.riderConditions,c]:s.riderConditions.filter(x=>x!==c)}))}>{c}</Tick>)}
+          </div>
+          <input style={inp} placeholder="Other" value={f.riderOther} onChange={set("riderOther")}/>
+        </div>
+      )}
+
+      {sh("Agreement")}
+      <LegalText sections={BOOKING_CONDITIONS}/>
+      <Tick checked={f.agreeConditions} onChange={set("agreeConditions")}>I, <b>{f.clientName||"…"}</b>, understand all the information above and agree to the terms of the agistment at Warrego Warmblood Stud. *</Tick>
+      <SigPad cref={sigRef} onSave={setSig} saved={!!sig} label="Signature *"/>
+
+      <div style={{marginTop:16}}><LegalText sections={annexureA(f.clientName)}/></div>
+      <Tick checked={f.agreeAnnexA} onChange={set("agreeAnnexA")}>I have read and agree to the Assumption of Risk and Indemnity Agreement (Annexure A). *</Tick>
+      <SigPad cref={sigARef} onSave={setSigA} saved={!!sigA} label="Signature — Annexure A *"/>
+      <Tick checked={f.isMinor} onChange={set("isMinor")}>The participant is under 18 (a parent/guardian must also sign)</Tick>
+      {f.isMinor&&(
+        <div style={{marginTop:6}}>
+          <Field label="Parent/guardian full name *"><input style={inp} value={f.guardianName} onChange={set("guardianName")}/></Field>
+          <p style={{fontSize:12,color:"#9aab8a",lineHeight:1.6}}>{GUARDIAN_TEXT(f.guardianName,f.clientName)}</p>
+          <SigPad cref={sigGRef} onSave={setSigG} saved={!!sigG} label="Parent/guardian signature *"/>
+        </div>
+      )}
+
+      <div style={{marginTop:16}}><LegalText sections={ANNEXURE_B}/></div>
+      <Tick checked={f.agreeAnnexB} onChange={set("agreeAnnexB")}>I have read and agree to the payment terms (Annexure B). *</Tick>
+
+      {err&&<p style={{color:"#f87171",fontSize:13,marginTop:14}}>{err}</p>}
+      <div style={{display:"flex",gap:10,marginTop:18,flexWrap:"wrap"}}>
+        <Btn onClick={submit} disabled={saving}>{saving?"Sending…":"Submit booking"}</Btn>
+        <Btn variant="ghost" onClick={onCancel}>Cancel</Btn>
+      </div>
+    </Card>
+  </>);
+}
+
+// Read-only view of a submitted booking (organiser side)
+function BookingDetail({ b, children }) {
+  const d=b.data||{};
+  const rows=(pairs)=><div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(200px,1fr))",gap:"5px 14px",fontSize:13}}>{pairs.filter(([,v])=>v!==undefined&&v!==null&&v!=="").map(([k,v])=><div key={k}><span style={{color:"#8a9b7e"}}>{k}: </span><span style={{color:"#e8d5a3"}}>{v}</span></div>)}</div>;
+  const h=(t)=><h4 style={{color:"#d4af37",fontSize:12,margin:"16px 0 6px",letterSpacing:"0.08em",textTransform:"uppercase"}}>{t}</h4>;
+  return (
+    <div>
+      {h("Client")}
+      {rows([["Name",d.clientName],["Mobile",d.mobile&&<a href={`tel:${d.mobile}`} style={{color:"#d4af37"}}>{d.mobile}</a>],["Email",d.email&&<a href={`mailto:${d.email}`} style={{color:"#d4af37"}}>{d.email}</a>],["Address",[d.address,d.suburb,d.state,d.postcode].filter(Boolean).join(", ")],["Alt. contact",[d.altName,d.altMobile].filter(Boolean).join(" · ")]])}
+      {h("Horse")}
+      {rows([["Name",d.horseName],["Breed",d.breed],["Rego #",d.rego],["Colour/markings",d.colour],["Near side brand",d.brandNear],["Off side brand",d.brandOff],["Microchip",d.microchip],["Conditions",d.conditions]])}
+      {h("Vet")}
+      {rows([["Vet",d.vetName],["Phone",d.vetPhone],["Address",[d.vetAddress,d.vetState,d.vetPostcode].filter(Boolean).join(", ")]])}
+      {h("Stay")}
+      {rows([["Arrival",fmtDate(d.arrival)],["Expected departure",fmtDate(d.departure)],["Purpose",(d.purposes||[]).map(p=>p==="Other"&&d.purposeOther?`Other (${d.purposeOther})`:p).join(", ")],["Agistment type",d.agistType||"No preference"],["Deposit",b.deposit_paid?`Paid${b.deposit_paid_at?` ${fmtDate(b.deposit_paid_at.slice(0,10))}`:""}`:"Not paid yet"]])}
+      {h("Health & insurance")}
+      {rows([["Tetanus/Strangles",yn(d.tetanus)],["Hendra",yn(d.hendra)],["Wormed last 6 wks",yn(d.wormed)],["Shoeing/trimming",yn(d.shoeing)],["Insured",yn(d.insured)],["Insurer",[d.insurer,d.insurerPhone].filter(Boolean).join(" · ")],["Policy holder",d.policyHolder],["Horse on policy",d.policyHorse],["Type",d.insuranceType]])}
+      {h("Notes from owner")}
+      {rows([["Instructions",d.instructions],["Behaviour/feeding",d.other],["Items left",d.items],["Riding here",yn(d.riding)],["Rider medical",[...(d.riderConditions||[]),d.riderOther].filter(Boolean).join(", ")]])}
+      {h("Signed")}
+      <p style={{fontSize:12,color:"#8a9b7e",margin:"0 0 6px"}}>All 4 consents and Annexures A & B agreed · {b.signed_at?new Date(b.signed_at).toLocaleString("en-AU"):""} · terms {d.termsVersion}{d.isMinor?` · guardian: ${d.guardianName}`:""}</p>
+      <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+        {[d.sig,d.sigA,d.sigG].filter(Boolean).map((s,i)=><img key={i} src={s} alt="Signature" style={{height:56,background:"rgba(255,255,255,0.05)",borderRadius:6,border:"1px solid rgba(212,175,55,0.15)"}}/>)}
+      </div>
+      {children}
+    </div>
+  );
 }
 
 function OrgHub({ user, onPick, onSignOut }) {
@@ -1439,11 +1857,19 @@ function PropertyManager({ user, accounts, setAccounts, onSwitch, onSignOut }) {
   const [openId,setOpenId]=useState(null);
   const [editing,setEditing]=useState(null); // horse form object (with id if editing)
   const [careForm,setCareForm]=useState(null); // {horseId,type,date,nextDue,notes}
+  const [bulkCare,setBulkCare]=useState(null); // {type,horseIds,date,nextDue,notes} — one visit, many horses
+  const [dueView,setDueView]=useState("job"); // job | date
   const [confirm,setConfirm]=useState(null);
   const [toast,setToast]=useState(null);
   const [[invFrom,invTo],setInvRange]=useState(()=>monthBounds(0));
   const [invTypes,setInvTypes]=useState(["agist","training"]);
   const [helperForm,setHelperForm]=useState(null);
+  const [bookings,setBookings]=useState([]);
+  const [bookingsErr,setBookingsErr]=useState("");
+  const [openTypes,setOpenTypes]=useState(AGIST_TYPES);
+  const [viewBooking,setViewBooking]=useState(null); // booking being looked at
+  const [acceptForm,setAcceptForm]=useState(null);
+  const [showDecided,setShowDecided]=useState(false);
   const today=todayStr();
 
   const showToast=(msg,type="success")=>{setToast({msg,type});setTimeout(()=>setToast(null),2800);};
@@ -1461,7 +1887,64 @@ function PropertyManager({ user, accounts, setAccounts, onSwitch, onSignOut }) {
     }
     setLoading(false);
   };
-  useEffect(()=>{ load(); },[]);
+  const loadBookings=async()=>{
+    try { setBookings(await bdb.all()); setBookingsErr(""); }
+    catch(err){ console.error(err); setBookingsErr("Bookings aren't set up in Supabase yet — run supabase/property_bookings.sql in the SQL editor."); }
+    try { setOpenTypes(await bdb.getOpenTypes()); } catch(err){ console.error(err); }
+  };
+  useEffect(()=>{ load(); loadBookings(); },[]);
+  const pendingBookings=bookings.filter(b=>b.status==="pending");
+  const bookingForHorse=(id)=>bookings.find(b=>b.horse_id===id);
+  const toggleOpenType=async(t)=>{
+    const next=openTypes.includes(t)?openTypes.filter(x=>x!==t):AGIST_TYPES.filter(x=>x===t||openTypes.includes(x));
+    setOpenTypes(next);
+    try { await bdb.setOpenTypes(next); } catch(err){ console.error(err); showToast(syncFailMessage("Availability saved",err),"error"); }
+  };
+  const copyBookingLink=async()=>{
+    const link=`${window.location.origin}/?book`;
+    try { await navigator.clipboard.writeText(link); showToast("Booking link copied — paste it into a text or email."); }
+    catch(err){ window.prompt("Copy this link:",link); }
+  };
+  const openAccept=(b)=>{
+    const d=b.data||{};
+    const training=(d.purposes||[]).some(p=>p==="Training"||p==="Breaking in");
+    setAcceptForm({ownerType:training?"training":"agist",ratePerWeek:"",location:d.agistType||"",arrivalDate:d.arrival||today,depositPaid:!!b.deposit_paid,specialFees:""});
+  };
+  const acceptBooking=async()=>{
+    const b=viewBooking, d=b.data||{}, a=acceptForm;
+    const notes=[
+      d.agistType&&`Agistment type requested: ${d.agistType}`,
+      (d.purposes||[]).length&&`Purpose: ${(d.purposes||[]).map(p=>p==="Other"&&d.purposeOther?`Other (${d.purposeOther})`:p).join(", ")}`,
+      d.departure&&`Expected departure: ${fmtDate(d.departure)}`,
+      a.specialFees&&`Special fees: ${a.specialFees}`,
+      d.rego&&`Rego #: ${d.rego}`,
+      (d.brandNear||d.brandOff)&&`Brands: near ${d.brandNear||"—"}, off ${d.brandOff||"—"}`,
+      d.vetName&&`Vet: ${d.vetName}${d.vetPhone?` (${d.vetPhone})`:""}`,
+      d.conditions&&`Pre-existing conditions: ${d.conditions}`,
+      d.instructions&&`Owner instructions: ${d.instructions}`,
+      d.items&&`Items left: ${d.items}`,
+      d.altName&&`Alt. contact: ${d.altName}${d.altMobile?` ${d.altMobile}`:""}`,
+      d.insured&&`Insured with ${d.insurer||"?"}${d.insurerPhone?` (${d.insurerPhone})`:""}`,
+    ].filter(Boolean).join("\n");
+    const h={...EMPTY_HORSE,id:genId(),name:d.horseName||b.horse_name,breed:d.breed||"",colour:d.colour||"",microchip:d.microchip||"",
+      ownerType:a.ownerType,ownerName:d.clientName||b.account_name,ownerPhone:d.mobile||"",location:a.location,arrivalDate:a.arrivalDate,
+      ratePerWeek:a.ratePerWeek,feedNotes:d.other||"",notes,accountId:b.account_id};
+    try {
+      await pdb.upsertHorse(h);
+      const patch={status:"accepted",horse_id:h.id,decided_at:new Date().toISOString(),...(a.depositPaid&&!b.deposit_paid?{deposit_paid:true,deposit_paid_at:new Date().toISOString()}:{})};
+      await bdb.update(b.id,patch);
+      setHorses(hs=>[...hs,h].sort((x,y)=>x.name.localeCompare(y.name)));
+      setBookings(bs=>bs.map(x=>x.id===b.id?{...x,...patch}:x));
+      setViewBooking(null); setAcceptForm(null); setTab("horses"); setFilter("all"); setOpenId(h.id);
+      showToast(`${h.name} added to your horses.`);
+    } catch(err){ console.error(err); showToast(err.httpStatus?`Couldn't accept: ${err.message}`:"Couldn't reach the server — try again.","error"); }
+  };
+  const declineBooking=(b)=>setConfirm({msg:`Decline the booking for ${b.horse_name}? The client will see it as not accepted.`,onYes:async()=>{
+    setConfirm(null);
+    const patch={status:"declined",decided_at:new Date().toISOString()};
+    try { await bdb.update(b.id,patch); setBookings(bs=>bs.map(x=>x.id===b.id?{...x,...patch}:x)); setViewBooking(null); setAcceptForm(null); showToast("Booking declined."); }
+    catch(err){ console.error(err); showToast(syncFailMessage("Decline",err),"error"); }
+  }});
 
   // Latest care entry per horse+type → that's the one whose next-due date matters.
   const latestCare=(horseId)=>{
@@ -1511,6 +1994,27 @@ function PropertyManager({ user, accounts, setAccounts, onSwitch, onSignOut }) {
     catch(err){ console.error(err); showToast(syncFailMessage("Record removed",err),"error"); }
   }});
   const openCareForm=(horseId,type="farrier")=>setCareForm({horseId,type,date:today,nextDue:careTypeOf(type).days?addDays(today,careTypeOf(type).days):"",notes:""});
+  const openBulk=(type="farrier",horseIds=[])=>setBulkCare({type,horseIds,date:today,nextDue:careTypeOf(type).days?addDays(today,careTypeOf(type).days):"",notes:""});
+  const saveBulk=async()=>{
+    const f=bulkCare;
+    if(!f.date){showToast("Please pick the date it was done.","error");return;}
+    if(!f.horseIds.length){showToast("Tick at least one horse.","error");return;}
+    const recs=f.horseIds.map(horseId=>({id:genId(),horseId,type:f.type,date:f.date,nextDue:f.nextDue,notes:f.notes}));
+    setCare(cs=>[...cs,...recs]); setBulkCare(null);
+    let failed=0, lastErr=null;
+    for(const c of recs){ try { await pdb.insertCare(c); } catch(err){ console.error(err); failed++; lastErr=err; } }
+    if(failed) showToast(syncFailMessage(`${failed} of ${recs.length} records saved`,lastErr),"error");
+    else showToast(`${careTypeOf(f.type).label} recorded for ${recs.length} horse${recs.length===1?"":"s"}.`);
+  };
+  // Calendar weeks run Monday–Sunday.
+  const sunThisWeek=addDays(today,(7-new Date(dUTC(today)).getUTCDay())%7);
+  const weekBucket=(due)=>{
+    if(due<today) return {key:"0",label:"Overdue",color:"#f87171"};
+    if(due<=sunThisWeek) return {key:"1",label:`This week (to ${fmtDate(sunThisWeek).replace(/ \d{4}$/,"")})`,color:"#eab308"};
+    const k=Math.floor((daysBetween(sunThisWeek,due)-1)/7); // 0 = next week
+    const mon=addDays(sunThisWeek,1+7*k);
+    return {key:`2-${String(k).padStart(3,"0")}`,label:k===0?"Next week":`Week of ${fmtDate(mon).replace(/ \d{4}$/,"")}`,color:k===0?"#9aab8a":"#8a9b7e"};
+  };
 
   // ── Access (organiser logins) ──
   const orgAccounts=accounts.filter(a=>a.role==="organiser");
@@ -1534,6 +2038,7 @@ function PropertyManager({ user, accounts, setAccounts, onSwitch, onSignOut }) {
   const tabs=[
     {key:"horses",label:"🐴 Horses"},
     {key:"due",label:`📋 Due${overdueCount+weekCount?` (${overdueCount+weekCount})`:""}`},
+    {key:"requests",label:`📥 Requests${pendingBookings.length?` (${pendingBookings.length})`:""}`},
     {key:"invoices",label:"🧾 Invoices"},
     {key:"access",label:"🔑 Access"},
   ];
@@ -1635,6 +2140,47 @@ function PropertyManager({ user, accounts, setAccounts, onSwitch, onSignOut }) {
               <div style={{display:"flex",gap:10,marginTop:16}}>
                 <Btn onClick={saveHorse}>Save</Btn>
                 <Btn variant="ghost" onClick={()=>setEditing(null)}>Cancel</Btn>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ── BULK CARE FORM (one visit, many horses) ── */}
+        {bulkCare&&(
+          <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.7)",zIndex:9000,overflowY:"auto",padding:"20px 12px"}}>
+            <div style={{maxWidth:520,margin:"0 auto",background:"#0f2240",border:"1px solid rgba(212,175,55,0.3)",borderRadius:12,padding:"20px 16px"}}>
+              <h3 style={{color:"#d4af37",marginTop:0}}>Record a visit</h3>
+              <div style={{display:"flex",flexWrap:"wrap",gap:6,marginBottom:12}}>
+                {CARE_TYPES.map(t=><button key={t.key} style={chip(bulkCare.type===t.key)} onClick={()=>setBulkCare({...bulkCare,type:t.key,nextDue:t.days?addDays(bulkCare.date||today,t.days):""})}>{t.icon} {t.label}</button>)}
+              </div>
+              <div style={grid2}>
+                <Field label="Date done"><input style={inp} type="date" value={bulkCare.date} onChange={e=>{const d=e.target.value;const t=careTypeOf(bulkCare.type);setBulkCare({...bulkCare,date:d,nextDue:t.days&&d?addDays(d,t.days):bulkCare.nextDue});}}/></Field>
+                <Field label="Next due (optional)"><input style={inp} type="date" value={bulkCare.nextDue} onChange={e=>setBulkCare({...bulkCare,nextDue:e.target.value})}/></Field>
+              </div>
+              <div style={{marginTop:12}}><Field label="Notes (applies to all)"><input style={inp} value={bulkCare.notes} onChange={e=>setBulkCare({...bulkCare,notes:e.target.value})}/></Field></div>
+              <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",margin:"16px 0 6px"}}>
+                <span style={{fontSize:11,color:"#8a9b7e",textTransform:"uppercase",letterSpacing:"0.08em"}}>Horses ({bulkCare.horseIds.length} ticked)</span>
+                <span style={{display:"flex",gap:10}}>
+                  <button onClick={()=>setBulkCare({...bulkCare,horseIds:horses.filter(isHere).map(h=>h.id)})} style={{background:"transparent",border:"none",color:"#d4af37",fontFamily:"Georgia,serif",fontSize:12,cursor:"pointer",textDecoration:"underline"}}>All</button>
+                  <button onClick={()=>setBulkCare({...bulkCare,horseIds:[]})} style={{background:"transparent",border:"none",color:"#8a9b7e",fontFamily:"Georgia,serif",fontSize:12,cursor:"pointer",textDecoration:"underline"}}>None</button>
+                </span>
+              </div>
+              <div style={{maxHeight:300,overflowY:"auto",border:"1px solid rgba(212,175,55,0.15)",borderRadius:8}}>
+                {horses.filter(isHere).map(h=>{
+                  const on=bulkCare.horseIds.includes(h.id);
+                  const last=latestCare(h.id)[bulkCare.type];
+                  return (
+                    <label key={h.id} style={{display:"flex",alignItems:"center",gap:10,padding:"9px 12px",borderBottom:"1px solid rgba(255,255,255,0.05)",cursor:"pointer",background:on?"rgba(212,175,55,0.07)":"transparent"}}>
+                      <input type="checkbox" checked={on} onChange={()=>setBulkCare({...bulkCare,horseIds:on?bulkCare.horseIds.filter(x=>x!==h.id):[...bulkCare.horseIds,h.id]})} style={{width:18,height:18,accentColor:"#d4af37"}}/>
+                      <span style={{flex:1,color:"#e8d5a3",fontSize:14}}>{h.name}{h.location&&<span style={{color:"#8a9b7e",fontSize:12}}> · {h.location}</span>}</span>
+                      <span style={{fontSize:11,color:"#8a9b7e"}}>{last?`last ${fmtDate(last.date).replace(/ \d{4}$/,"")}`:"no record"}</span>
+                    </label>
+                  );
+                })}
+              </div>
+              <div style={{display:"flex",gap:10,marginTop:16}}>
+                <Btn onClick={saveBulk}>Save for {bulkCare.horseIds.length} horse{bulkCare.horseIds.length===1?"":"s"}</Btn>
+                <Btn variant="ghost" onClick={()=>setBulkCare(null)}>Cancel</Btn>
               </div>
             </div>
           </div>
@@ -1742,6 +2288,7 @@ function PropertyManager({ user, accounts, setAccounts, onSwitch, onSignOut }) {
                       )}
                       <div style={{display:"flex",gap:8,flexWrap:"wrap",marginTop:16}}>
                         <Btn size="sm" variant="ghost" onClick={()=>setEditing({...h})}>✏️ Edit</Btn>
+                        {bookingForHorse(h.id)&&<Btn size="sm" variant="ghost" onClick={()=>{setAcceptForm(null);setViewBooking(bookingForHorse(h.id));}}>📄 Agreement</Btn>}
                         {isHere(h)&&<Btn size="sm" variant="ghost" onClick={()=>markLeft(h)}>🚚 Mark as left today</Btn>}
                         <Btn size="sm" variant="danger" onClick={()=>removeHorse(h)}>Remove</Btn>
                       </div>
@@ -1755,10 +2302,63 @@ function PropertyManager({ user, accounts, setAccounts, onSwitch, onSignOut }) {
 
         {/* ── DUE TAB ── */}
         {!loading&&!loadErr&&tab==="due"&&(
-          <Card>
-            <h3 style={{color:"#d4af37",fontSize:15,marginTop:0}}>Care coming up</h3>
-            <p style={{color:"#8a9b7e",fontSize:12,marginTop:-4}}>Based on the "next due" date of the latest record for each horse. Horses that have left aren't shown.</p>
-            {dueItems.length===0&&<p style={{color:"#8a9b7e",fontSize:14}}>Nothing scheduled. When you record farrier, worming etc. with a next-due date, it'll show up here.</p>}
+          <div>
+            <div style={{display:"flex",gap:8,flexWrap:"wrap",alignItems:"center",marginBottom:14}}>
+              <Btn onClick={()=>openBulk("farrier",[])}>+ Record a visit</Btn>
+              <button style={chip(dueView==="job")} onClick={()=>setDueView("job")}>By job</button>
+              <button style={chip(dueView==="date")} onClick={()=>setDueView("date")}>By date</button>
+            </div>
+            {dueView==="job"&&(
+              <div>
+                <p style={{color:"#8a9b7e",fontSize:12,marginTop:0}}>Horses grouped by job and week (Mon–Sun), so you can book the farrier for everyone due at once. Horses that have left aren't shown.</p>
+                {CARE_TYPES.map(ct=>{
+                  const items=dueItems.filter(d=>d.c.type===ct.key);
+                  const noRecord=ct.days?horses.filter(h=>isHere(h)&&!latestCare(h.id)[ct.key]):[];
+                  if(!items.length&&!noRecord.length) return null;
+                  const buckets={};
+                  items.forEach(d=>{const b=weekBucket(d.c.nextDue);(buckets[b.key]=buckets[b.key]||{...b,items:[]}).items.push(d);});
+                  const keys=Object.keys(buckets).sort();
+                  const soon=items.filter(d=>d.c.nextDue<=sunThisWeek).length;
+                  return (
+                    <Card key={ct.key} style={{marginBottom:12}}>
+                      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,marginBottom:4}}>
+                        <h3 style={{color:"#d4af37",fontSize:16,margin:0}}>{ct.icon} {ct.label}</h3>
+                        {soon>0&&<Pill color="#eab308">{soon} due by Sunday</Pill>}
+                      </div>
+                      {keys.map(k=>{
+                        const b=buckets[k];
+                        return (
+                          <div key={k} style={{marginTop:12}}>
+                            <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,marginBottom:4,flexWrap:"wrap"}}>
+                              <span style={{fontSize:12,color:b.color,textTransform:"uppercase",letterSpacing:"0.06em"}}>{b.label} · {b.items.length} horse{b.items.length===1?"":"s"}</span>
+                              <Btn size="sm" variant="ghost" onClick={()=>openBulk(ct.key,b.items.map(d=>d.horse.id))}>✓ Record all {b.items.length}</Btn>
+                            </div>
+                            {b.items.map(({horse,c,diff})=>(
+                              <div key={c.id} style={{display:"flex",alignItems:"center",gap:8,padding:"7px 0",borderBottom:"1px solid rgba(255,255,255,0.05)",flexWrap:"wrap"}}>
+                                <span style={{flex:"1 1 140px"}}><b style={{color:"#e8d5a3"}}>{horse.name}</b>{horse.location&&<span style={{color:"#8a9b7e",fontSize:12}}> · {horse.location}</span>}</span>
+                                <span style={{fontSize:12,color:"#8a9b7e"}}>{fmtDate(c.nextDue).replace(/ \d{4}$/,"")}</span>
+                                {dueBadge(diff)}
+                              </div>
+                            ))}
+                          </div>
+                        );
+                      })}
+                      {noRecord.length>0&&(
+                        <div style={{marginTop:12,fontSize:12,color:"#8a9b7e"}}>
+                          No {ct.label.toLowerCase()} record yet: {noRecord.map(h=>h.name).join(", ")}{" "}
+                          <button onClick={()=>openBulk(ct.key,noRecord.map(h=>h.id))} style={{background:"transparent",border:"none",color:"#d4af37",fontFamily:"Georgia,serif",fontSize:12,cursor:"pointer",textDecoration:"underline",padding:0}}>Record now</button>
+                        </div>
+                      )}
+                    </Card>
+                  );
+                })}
+                {!dueItems.length&&!horses.some(isHere)&&<p style={{color:"#8a9b7e",fontSize:14}}>Add some horses first.</p>}
+              </div>
+            )}
+            {dueView==="date"&&(
+              <Card>
+                <p style={{color:"#8a9b7e",fontSize:12,marginTop:0}}>Based on the "next due" date of the latest record for each horse. Horses that have left aren't shown.</p>
+{dueItems.length===0&&<p style={{color:"#8a9b7e",fontSize:14}}>Nothing scheduled. When you record farrier, worming etc. with a next-due date, it'll show up here.</p>}
             {[["Overdue",d=>d.diff<0],["This week",d=>d.diff>=0&&d.diff<=7],["Next 30 days",d=>d.diff>7&&d.diff<=30],["Later",d=>d.diff>30]].map(([title,fn])=>{
               const items=dueItems.filter(fn); if(!items.length) return null;
               return (
@@ -1775,7 +2375,9 @@ function PropertyManager({ user, accounts, setAccounts, onSwitch, onSignOut }) {
                 </div>
               );
             })}
-          </Card>
+              </Card>
+            )}
+          </div>
         )}
 
         {/* ── INVOICES TAB ── */}
@@ -1818,6 +2420,87 @@ function PropertyManager({ user, accounts, setAccounts, onSwitch, onSignOut }) {
                 </Card>
               );
             })}
+          </div>
+        )}
+
+        {/* ── BOOKING DETAIL MODAL ── */}
+        {viewBooking&&(
+          <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.7)",zIndex:9000,overflowY:"auto",padding:"20px 12px"}}>
+            <div style={{maxWidth:680,margin:"0 auto",background:"#0f2240",border:"1px solid rgba(212,175,55,0.3)",borderRadius:12,padding:"20px 16px"}}>
+              <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8}}>
+                <h3 style={{color:"#d4af37",margin:0}}>{viewBooking.horse_name} — {viewBooking.account_name}</h3>
+                <Pill color={viewBooking.status==="pending"?"#eab308":viewBooking.status==="accepted"?"#4ade80":"#f87171"}>{viewBooking.status==="pending"?"New":viewBooking.status==="accepted"?"Accepted":"Declined"}</Pill>
+              </div>
+              <BookingDetail b={viewBooking}>
+                {viewBooking.status==="pending"&&!acceptForm&&(
+                  <div style={{display:"flex",gap:10,flexWrap:"wrap",marginTop:18}}>
+                    <Btn onClick={()=>openAccept(viewBooking)}>✓ Accept</Btn>
+                    <Btn variant="danger" onClick={()=>declineBooking(viewBooking)}>Decline</Btn>
+                    <Btn variant="ghost" onClick={()=>setViewBooking(null)}>Close</Btn>
+                  </div>
+                )}
+                {acceptForm&&(
+                  <div style={{marginTop:18,padding:"14px",border:"1px solid rgba(212,175,55,0.3)",borderRadius:10,background:"rgba(212,175,55,0.05)"}}>
+                    <h4 style={{color:"#d4af37",margin:"0 0 10px"}}>Accept & add to your horses</h4>
+                    <div style={grid2}>
+                      <Field label="Whose horse"><select style={sel} value={acceptForm.ownerType} onChange={e=>setAcceptForm({...acceptForm,ownerType:e.target.value})}>{OWNER_TYPES.map(t=><option key={t.key} value={t.key}>{t.label}</option>)}</select></Field>
+                      <Field label="Arrival date"><input style={inp} type="date" value={acceptForm.arrivalDate} onChange={e=>setAcceptForm({...acceptForm,arrivalDate:e.target.value})}/></Field>
+                      <Field label="Paddock / yard"><input style={inp} value={acceptForm.location} onChange={e=>setAcceptForm({...acceptForm,location:e.target.value})}/></Field>
+                      <Field label="Rate per week ($)"><input style={inp} type="number" inputMode="decimal" min="0" step="0.01" value={acceptForm.ratePerWeek} onChange={e=>setAcceptForm({...acceptForm,ratePerWeek:e.target.value})}/></Field>
+                      <Field label="Special fees"><input style={inp} value={acceptForm.specialFees} onChange={e=>setAcceptForm({...acceptForm,specialFees:e.target.value})}/></Field>
+                    </div>
+                    {!viewBooking.deposit_paid&&<Tick checked={acceptForm.depositPaid} onChange={v=>setAcceptForm({...acceptForm,depositPaid:v})}>${BOOKING_DEPOSIT} deposit received (cash / direct deposit)</Tick>}
+                    <div style={{display:"flex",gap:10,marginTop:12}}>
+                      <Btn onClick={acceptBooking}>Accept & add horse</Btn>
+                      <Btn variant="ghost" onClick={()=>setAcceptForm(null)}>Back</Btn>
+                    </div>
+                  </div>
+                )}
+                {viewBooking.status!=="pending"&&<div style={{marginTop:18}}><Btn variant="ghost" onClick={()=>setViewBooking(null)}>Close</Btn></div>}
+              </BookingDetail>
+            </div>
+          </div>
+        )}
+
+        {/* ── REQUESTS TAB ── */}
+        {!loading&&tab==="requests"&&(
+          <div>
+            {bookingsErr&&<Card style={{marginBottom:12}}><p style={{color:"#f87171",fontSize:14,margin:0}}>{bookingsErr}</p></Card>}
+            <Card style={{marginBottom:14}}>
+              <h3 style={{color:"#d4af37",fontSize:15,marginTop:0}}>Booking link</h3>
+              <p style={{color:"#8a9b7e",fontSize:12,marginTop:-4}}>Send this to owners. They log in or make an account, and the agreement opens with their details filled in.</p>
+              <div style={{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}}>
+                <code style={{fontSize:12,color:"#e8d5a3",background:"rgba(0,0,0,0.25)",padding:"6px 10px",borderRadius:6,wordBreak:"break-all"}}>{window.location.origin}/?book</code>
+                <Btn size="sm" onClick={copyBookingLink}>📋 Copy link</Btn>
+              </div>
+              <p style={{fontSize:11,color:"#8a9b7e",textTransform:"uppercase",letterSpacing:"0.08em",margin:"16px 0 6px"}}>Available to book</p>
+              <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>
+                {AGIST_TYPES.map(t=><button key={t} style={chip(openTypes.includes(t))} onClick={()=>toggleOpenType(t)}>{openTypes.includes(t)?"✓ ":""}{t}</button>)}
+              </div>
+              <p style={{fontSize:11.5,color:"#8a9b7e",margin:"6px 0 0"}}>Unticked types show as "full" on the form.</p>
+            </Card>
+            <Card>
+              <h3 style={{color:"#d4af37",fontSize:15,marginTop:0}}>New bookings</h3>
+              {pendingBookings.length===0&&<p style={{color:"#8a9b7e",fontSize:14,margin:0}}>No new bookings.</p>}
+              {pendingBookings.map(b=>(
+                <button key={b.id} onClick={()=>{setAcceptForm(null);setViewBooking(b);}} style={{display:"flex",width:"100%",textAlign:"left",alignItems:"center",gap:8,padding:"10px 0",background:"transparent",border:"none",borderBottom:"1px solid rgba(255,255,255,0.05)",cursor:"pointer",fontFamily:"Georgia,serif",flexWrap:"wrap"}}>
+                  <span style={{flex:"1 1 160px"}}><b style={{color:"#e8d5a3",fontSize:15}}>{b.horse_name}</b><br/><span style={{color:"#8a9b7e",fontSize:12}}>{b.account_name} · arriving {fmtDate(b.data?.arrival)}{b.created_at?` · sent ${new Date(b.created_at).toLocaleDateString("en-AU")}`:""}</span></span>
+                  {b.deposit_paid?<Pill color="#4ade80">Deposit paid</Pill>:<Pill color="#9aab8a">No deposit yet</Pill>}
+                  <span style={{color:"#d4af37"}}>›</span>
+                </button>
+              ))}
+              {bookings.some(b=>b.status!=="pending")&&(
+                <div style={{marginTop:14}}>
+                  <button onClick={()=>setShowDecided(v=>!v)} style={{background:"transparent",border:"none",color:"#8a9b7e",fontFamily:"Georgia,serif",fontSize:12,cursor:"pointer",textDecoration:"underline",padding:0}}>{showDecided?"Hide":"Show"} past bookings ({bookings.filter(b=>b.status!=="pending").length})</button>
+                  {showDecided&&bookings.filter(b=>b.status!=="pending").map(b=>(
+                    <button key={b.id} onClick={()=>{setAcceptForm(null);setViewBooking(b);}} style={{display:"flex",width:"100%",textAlign:"left",alignItems:"center",gap:8,padding:"8px 0",background:"transparent",border:"none",borderBottom:"1px solid rgba(255,255,255,0.05)",cursor:"pointer",fontFamily:"Georgia,serif"}}>
+                      <span style={{flex:1,color:"#c9b88a",fontSize:13}}>{b.horse_name} · {b.account_name}</span>
+                      <Pill color={b.status==="accepted"?"#4ade80":"#f87171"}>{b.status==="accepted"?"Accepted":"Declined"}</Pill>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </Card>
           </div>
         )}
 
@@ -1942,6 +2625,15 @@ export default function App() {
   const [editingAccount,setEditingAccount]=useState(null);
   const [notifications,setNotifications]=useState([]); // [{id,msg,classId,seen}]
   const [orgSection,setOrgSection]=useState(null); // null = choice screen, "show" or "property"
+  const [bookingOpen,setBookingOpen]=useState(false); // client agistment/training booking form
+  // Booking link (/?book): remember it through login/registration, then open the form.
+  const bookingLinkRef=useRef((()=>{
+    try {
+      const params=new URLSearchParams(window.location.search);
+      if(params.has("book")){ localStorage.setItem("warrego_book","1"); params.delete("book"); window.history.replaceState({},"",window.location.pathname+(params.toString()?`?${params}`:"")); }
+      return localStorage.getItem("warrego_book")==="1";
+    } catch(err){ console.error(err); return false; }
+  })());
 
   const showToast=(msg,type="success")=>{setToast({msg,type});setTimeout(()=>setToast(null),2800);};
   const isOrg=user?.role==="organiser";
@@ -1953,6 +2645,11 @@ export default function App() {
   useEffect(()=>{
     const params=new URLSearchParams(window.location.search);
     const payment=params.get("payment");
+    const deposit=params.get("deposit");
+    if(deposit){
+      showToast(deposit==="success"?"Deposit paid — thank you! 🐴":"Deposit payment was cancelled — you can pay it later from your Home screen.",deposit==="success"?"success":"info");
+      window.history.replaceState({},"",window.location.pathname);
+    }
     if(payment==="success"){
       showToast("Payment received — thank you! 🎉","success");
       window.history.replaceState({},"",window.location.pathname);
@@ -1979,7 +2676,7 @@ export default function App() {
           id: a.id, name: a.name, role: a.role, username: a.username, password: a.password,
           phone: a.phone, address: a.address, suburb: a.suburb, state: a.state, postcode: a.postcode,
           emergency: a.emergency, emergencyPhone: a.emergency_phone, memberNum: a.member_num,
-          propertyAccess: !!a.property_access,
+          propertyAccess: !!a.property_access, email: a.email || "",
         }));
         setAccounts(dbAccounts.length ? dbAccounts : SEED_ACCOUNTS);
 
@@ -2101,7 +2798,12 @@ export default function App() {
   const handleLogin=(u)=>{
     setUser(u);
     try { localStorage.setItem("warrego_uid", u.id); } catch(err) { console.error(err); }
-    if(u.role==="client"){
+    const fromBookingLink=bookingLinkRef.current&&u.role==="client";
+    if(fromBookingLink){
+      bookingLinkRef.current=false;
+      try{localStorage.removeItem("warrego_book");}catch(err){console.error(err);}
+      setBookingOpen(true);
+    } else if(u.role==="client"){
       const uRiders=riders.filter(r=>r.ownerId===u.id);
       if(uRiders.length===0) setShowRiderSetup(true);
       else if(uRiders.some(r=>!isWaiverCurrent(r.id))) setShowWaiver(true);
@@ -2445,7 +3147,11 @@ export default function App() {
     </div>
   );
 
-  if(!user) return <LoginScreen accounts={accounts} onLogin={handleLogin} onRegister={handleRegister}/>;
+  if(!user) return <LoginScreen accounts={accounts} onLogin={handleLogin} onRegister={handleRegister} bookingMode={bookingLinkRef.current}/>;
+  if(bookingOpen&&user.role==="client") return <BookingForm user={user} savedHorses={horses} onDone={()=>setBookingOpen(false)} onCancel={()=>setBookingOpen(false)} onAccountPatch={async(patch)=>{
+    const u2={...user,...patch}; setUser(u2); setAccounts(as=>as.map(a=>a.id===user.id?{...a,...patch}:a));
+    try { await db.updateAccount(user.id,patch); } catch(err){ console.error(err); }
+  }}/>;
   if(showRiderSetup&&user.role==="client") return <RiderSetupScreen user={user} onComplete={async(names)=>{
     const newRiders=names.map(name=>({id:genId(),ownerId:user.id,name}));
     setRiders(rs=>[...rs,...newRiders]);
@@ -2789,6 +3495,7 @@ export default function App() {
         {/* ── HOME ── */}
         {view==="home"&&(
           <div>
+            {!isOrg&&<MyBookingsCard user={user} onNew={()=>setBookingOpen(true)}/>}
             {/* Client-specific stats */}
             {!isOrg&&(
               <Card style={{marginBottom:16}}>

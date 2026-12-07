@@ -18,6 +18,32 @@ export const handler = async (event) => {
 
   if (stripeEvent.type === "checkout.session.completed") {
     const session = stripeEvent.data.object;
+
+    // Agistment/training deposit: mark the booking paid and stop — don't touch show payments.
+    if (session.metadata?.kind === "agistment_deposit") {
+      const bookingId = session.metadata.bookingId;
+      try {
+        const res = await fetch(`${SUPABASE_URL}/rest/v1/property_bookings?id=eq.${encodeURIComponent(bookingId)}`, {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            "apikey": SUPABASE_ANON_KEY,
+            "Authorization": `Bearer ${SUPABASE_ANON_KEY}`,
+            "Prefer": "return=minimal",
+          },
+          body: JSON.stringify({ deposit_paid: true, deposit_paid_at: new Date().toISOString(), deposit_amount: (session.amount_total || 0) / 100 }),
+        });
+        if (!res.ok) {
+          console.error("Supabase deposit update failed:", res.status, await res.text());
+          return { statusCode: 500, body: "Failed to record deposit" };
+        }
+      } catch (err) {
+        console.error("Failed to record deposit:", err);
+        return { statusCode: 500, body: "Failed to record deposit" };
+      }
+      return { statusCode: 200, body: JSON.stringify({ received: true }) };
+    }
+
     const userId = session.client_reference_id;
     const amountPaidThisSession = (session.amount_total || 0) / 100; // Stripe amounts are in cents
 
