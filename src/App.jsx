@@ -2017,7 +2017,7 @@ function PropertyManager({ user, accounts, setAccounts, onSwitch, onSignOut }) {
   };
 
   // ── Access (organiser logins) ──
-  const orgAccounts=accounts.filter(a=>a.role==="organiser");
+  const orgAccounts=accounts.filter(a=>a.role==="organiser"||a.role==="helper");
   const toggleAccess=async(a)=>{
     const val=!a.propertyAccess;
     setAccounts(as=>as.map(x=>x.id===a.id?{...x,propertyAccess:val}:x));
@@ -2029,7 +2029,7 @@ function PropertyManager({ user, accounts, setAccounts, onSwitch, onSignOut }) {
     const uname=f.username.trim().toLowerCase();
     if(!f.name.trim()||!uname||!f.password){showToast("Please fill in name, username and password.","error");return;}
     if(accounts.some(a=>a.username===uname)){showToast("That username is already taken.","error");return;}
-    const acc={id:genId(),name:f.name.trim(),role:"organiser",username:uname,password:f.password,propertyAccess:false};
+    const acc={id:genId(),name:f.name.trim(),role:"helper",username:uname,password:f.password,propertyAccess:false};
     setAccounts(as=>[...as,acc]); setHelperForm(null);
     try { await db.insertAccount(acc); showToast(`Login created for ${acc.name}.`); }
     catch(err){ console.error(err); showToast(syncFailMessage("Login saved",err),"error"); }
@@ -2510,13 +2510,13 @@ function PropertyManager({ user, accounts, setAccounts, onSwitch, onSignOut }) {
             <h3 style={{color:"#d4af37",fontSize:15,marginTop:0}}>Organiser logins</h3>
             <p style={{color:"#8a9b7e",fontSize:12,marginTop:-4}}>Logins with access see the choice screen. Logins without it (e.g. show-day helpers) go straight to Show Entries and never see horse records.</p>
             {orgAccounts.map(a=>{
-              const locked=a.id==="org1"||a.id===user.id;
-              const has=a.id==="org1"||!!a.propertyAccess;
+              const locked=a.role==="organiser";
+              const has=a.role==="organiser"||!!a.propertyAccess;
               return (
                 <div key={a.id} style={{display:"flex",alignItems:"center",gap:10,padding:"9px 0",borderBottom:"1px solid rgba(255,255,255,0.05)"}}>
                   <div style={{flex:1}}><div style={{color:"#e8d5a3",fontSize:14}}>{a.name}</div><div style={{color:"#8a9b7e",fontSize:12}}>@{a.username}</div></div>
                   {locked
-                    ? <Pill color="#4ade80">{a.id===user.id?"You · full access":"Full access"}</Pill>
+                    ? <Pill color="#4ade80">{a.id===user.id?"You · organiser":"Organiser"}</Pill>
                     : <Btn size="sm" variant={has?"gold":"ghost"} onClick={()=>toggleAccess(a)}>{has?"✓ Has access":"No access"}</Btn>}
                 </div>
               );
@@ -2636,9 +2636,9 @@ export default function App() {
   })());
 
   const showToast=(msg,type="success")=>{setToast({msg,type});setTimeout(()=>setToast(null),2800);};
-  const isOrg=user?.role==="organiser";
-  // Main organiser login always has property access; other organiser logins only if switched on.
-  const hasPropertyAccess=isOrg&&(user?.id==="org1"||!!accounts.find(a=>a.id===user?.id)?.propertyAccess);
+  // Show-day helpers get the organiser show tools but not Horses & Property (unless switched on in Access).
+  const isOrg=user?.role==="organiser"||user?.role==="helper";
+  const hasPropertyAccess=user?.role==="organiser"||(user?.role==="helper"&&!!accounts.find(a=>a.id===user?.id)?.propertyAccess);
   const signOut=()=>{setUser(null);setView("home");setOrgSection(null);try{localStorage.removeItem("warrego_uid");}catch(err){console.error(err);}};
 
   // ── Handle return from Stripe Checkout ──
